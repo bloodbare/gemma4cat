@@ -45,19 +45,27 @@ def load_model_and_processor(model_path: str):
         "AutoModelForMultimodalLM",
         getattr(transformers, "AutoModelForImageTextToText"),
     )
+    # En un node amb 8x H100 (80GB), `device_map="auto"` reparteix un model de 24GB entre les 8 GPUs
+    # en paral·lelisme de pipeline (5x més lent en inferència). Si cap en 1 sola GPU, usem cuda:0!
+    target_device_map: str | dict[str, int] = "auto"
+    if torch.cuda.is_available():
+        vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+        if vram_gb >= 36.0:
+            target_device_map = {"": 0}
+
     processor = AutoProcessor.from_pretrained(model_path)
     try:
         model = auto_cls.from_pretrained(
             model_path,
             dtype=torch.bfloat16,
             use_kernels=False,
-            device_map="auto",
+            device_map=target_device_map,
         )
     except TypeError:
         model = auto_cls.from_pretrained(
             model_path,
             torch_dtype=torch.bfloat16,
-            device_map="auto",
+            device_map=target_device_map,
         )
     for submodule in model.modules():
         if hasattr(submodule, "set_use_kernels"):
@@ -193,6 +201,7 @@ def main() -> None:
 
         refs_by_src: dict[str, list[str]] = defaultdict(list)
         hyps_by_src: dict[str, list[str]] = defaultdict(list)
+        samples_shown_by_src: dict[str, int] = defaultdict(int)
 
         for row in tqdm(rows, desc="Avaluant test"):
             hyp = run_single_audio(
@@ -209,6 +218,10 @@ def main() -> None:
             src = row.get("source", "unknown")
             refs_by_src[src].append(ref_norm)
             hyps_by_src[src].append(hyp_norm)
+            if samples_shown_by_src[src] < 2:
+                samples_shown_by_src[src] += 1
+                tqdm.write(f"[{src}] REF: {row['text']}")
+                tqdm.write(f"[{src}] HYP: {hyp}\n")
 
         all_refs: list[str] = []
         all_hyps: list[str] = []

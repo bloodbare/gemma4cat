@@ -686,8 +686,13 @@ def main() -> None:
         merged_dir.mkdir(parents=True, exist_ok=True)
         merged_model.save_pretrained(str(merged_dir), safe_serialization=True)
         processor.save_pretrained(str(merged_dir))
+        safe_meta = {
+            k: v
+            for k, v in vars(args).items()
+            if "token" not in k.lower() and "secret" not in k.lower() and "key" not in k.lower()
+        }
         with (merged_dir / "training_metadata.json").open("w", encoding="utf-8") as f:
-            json.dump(vars(args), f, indent=2, default=str, ensure_ascii=False)
+            json.dump(safe_meta, f, indent=2, default=str, ensure_ascii=False)
         logger.info("Model fusionat llest per desplegar a Foresight: %s", merged_dir.resolve())
 
     if torch.distributed.is_initialized():

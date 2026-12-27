@@ -11,8 +11,10 @@ genera una Model Card i el puja a Hugging Face Hub a màxima velocitat.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -145,6 +147,35 @@ def merge_lora_if_needed(
     return output_merged_dir
 
 
+def scrub_secrets_in_dir(model_dir: Path) -> None:
+    """
+    Neteja qualsevol token `hf_...` o camp `*token*` que s'hagi pogut desar per error
+    dins `training_metadata.json` abans de fer el commit a Hugging Face Hub.
+    """
+    meta_path = model_dir / "training_metadata.json"
+    if not meta_path.is_file():
+        return
+
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            cleaned = {
+                k: v
+                for k, v in data.items()
+                if "token" not in k.lower()
+                and "secret" not in k.lower()
+                and not (isinstance(v, str) and v.startswith("hf_"))
+            }
+            text_out = json.dumps(cleaned, indent=2, ensure_ascii=False)
+        else:
+            text_out = meta_path.read_text(encoding="utf-8")
+        text_out = re.sub(r"hf_[A-Za-z0-9]{20,}", "[REDACTED]", text_out)
+        meta_path.write_text(text_out, encoding="utf-8")
+        logger.info("Netejats possibles secrets de %s", meta_path)
+    except Exception:
+        meta_path.unlink(missing_ok=True)
+
+
 def ensure_critical_files(model_dir: Path, base_model_id: str, hf_token: str | None) -> None:
     """
     Garanteix que `chat_template.jinja`, `generation_config.json`, etc. hi siguin presents
@@ -232,6 +263,7 @@ def main() -> None:
             "Revisa --model-dir o passa --adapter-dir."
         )
 
+    scrub_secrets_in_dir(target_dir)
     ensure_critical_files(target_dir, args.base_model, args.hf_token)
 
     readme_path = target_dir / "README.md"
