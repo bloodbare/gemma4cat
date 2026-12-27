@@ -43,11 +43,18 @@ def load_model_and_processor(model_path: str):
         getattr(transformers, "AutoModelForImageTextToText"),
     )
     processor = AutoProcessor.from_pretrained(model_path)
-    model = auto_cls.from_pretrained(
-        model_path,
-        torch_dtype=torch.bfloat16,
-        device_map="auto",
-    )
+    try:
+        model = auto_cls.from_pretrained(
+            model_path,
+            dtype=torch.bfloat16,
+            device_map="auto",
+        )
+    except TypeError:
+        model = auto_cls.from_pretrained(
+            model_path,
+            torch_dtype=torch.bfloat16,
+            device_map="auto",
+        )
     model.eval()
     return model, processor
 
@@ -67,23 +74,30 @@ def run_single_audio(
         {
             "role": "user",
             "content": [
-                {"type": "audio", "audio": waveform},
+                {"type": "audio"},
                 {"type": "text", "text": prompt},
             ],
         }
     ]
-    tpl_kwargs: dict[str, Any] = {
-        "tokenize": True,
-        "return_dict": True,
-        "return_tensors": "pt",
-        "add_generation_prompt": True,
-    }
     try:
-        inputs = processor.apply_chat_template(
-            messages, enable_thinking=enable_thinking, **tpl_kwargs
+        prompt_text = processor.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=True,
+            enable_thinking=enable_thinking,
         )
     except TypeError:
-        inputs = processor.apply_chat_template(messages, **tpl_kwargs)
+        prompt_text = processor.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+
+    inputs = processor(
+        text=prompt_text,
+        audio=waveform,
+        return_tensors="pt",
+    )
 
     device = next(model.parameters()).device
     inputs = {

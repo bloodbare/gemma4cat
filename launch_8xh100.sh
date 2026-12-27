@@ -17,7 +17,7 @@ OUTPUT_DIR="${OUTPUT_DIR:-./checkpoints/gemma-4-12B-it-ca-${MODE}}"
 # Optimitzacions NCCL / PyTorch per a nodes 8x H100 NVLink
 export TOKENIZERS_PARALLELISM=false
 export OMP_NUM_THREADS=8
-export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
+export PYTORCH_ALLOC_CONF="expandable_segments:True"
 export NCCL_IB_DISABLE="${NCCL_IB_DISABLE:-0}"
 
 EXTRA_ARGS=()

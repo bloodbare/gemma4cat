@@ -20,6 +20,7 @@ Detalls d'arquitectura de Gemma 4 12B (`Gemma4UnifiedForConditionalGeneration`):
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import logging
 import os
@@ -70,11 +71,15 @@ def load_gemma4_multimodal_model(
         )
 
     load_kwargs: dict[str, Any] = {
-        "torch_dtype": torch.bfloat16,
+        "dtype": torch.bfloat16,
         "attn_implementation": attn_implementation,
         "token": hf_token,
     }
     try:
+        model = auto_cls.from_pretrained(model_id, **load_kwargs)
+    except TypeError:
+        load_kwargs.pop("dtype", None)
+        load_kwargs["torch_dtype"] = torch.bfloat16
         model = auto_cls.from_pretrained(model_id, **load_kwargs)
     except Exception as exc:
         if attn_implementation == "flash_attention_2":
@@ -153,37 +158,34 @@ class Gemma4AudioDataCollator:
     audio_special_token_ids: set[int]
     enable_thinking: bool = False
 
-    def _apply_template(
+    def _render_chat_text(
         self,
-        conversations: list[list[dict[str, Any]]],
+        conversation: list[dict[str, Any]],
         add_generation_prompt: bool,
-    ) -> dict[str, torch.Tensor]:
+    ) -> str:
         kwargs: dict[str, Any] = {
-            "tokenize": True,
-            "return_dict": True,
-            "padding": True,
-            "return_tensors": "pt",
+            "tokenize": False,
             "add_generation_prompt": add_generation_prompt,
         }
-        # Si la plantilla Jinja de Gemma 4 suporta `enable_thinking`, desactivem el canal
-        # de raonament buit per a baixa latència en ASR i Foresight.
         try:
             return self.processor.apply_chat_template(
-                conversations,
+                conversation,
                 enable_thinking=self.enable_thinking,
                 **kwargs,
             )
         except TypeError:
-            return self.processor.apply_chat_template(conversations, **kwargs)
+            return self.processor.apply_chat_template(conversation, **kwargs)
 
     def __call__(self, features: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
-        prompt_conversations: list[list[dict[str, Any]]] = []
-        full_conversations: list[list[dict[str, Any]]] = []
+        waveforms: list[np.ndarray] = []
+        prompt_texts: list[str] = []
+        full_texts: list[str] = []
 
         for item in features:
             waveform, sr = sf.read(item["audio_path"], dtype="float32", always_2d=False)
             if waveform.ndim > 1:
                 waveform = np.mean(waveform, axis=-1)
+            waveform = np.asarray(waveform, dtype=np.float32)
             if sr != 16_000:
                 raise ValueError(
                     f"S'esperava àudio a 16000 Hz però {item['audio_path']} té {sr} Hz. "
@@ -193,7 +195,7 @@ class Gemma4AudioDataCollator:
             user_msg = {
                 "role": "user",
                 "content": [
-                    {"type": "audio", "audio": waveform},
+                    {"type": "audio"},
                     {"type": "text", "text": item["prompt"]},
                 ],
             }
@@ -203,11 +205,24 @@ class Gemma4AudioDataCollator:
                     {"type": "text", "text": item["text"]},
                 ],
             }
-            prompt_conversations.append([user_msg])
-            full_conversations.append([user_msg, assistant_msg])
+            waveforms.append(waveform)
+            prompt_texts.append(self._render_chat_text([user_msg], add_generation_prompt=True))
+            full_texts.append(
+                self._render_chat_text([user_msg, assistant_msg], add_generation_prompt=False)
+            )
 
-        full_batch = self._apply_template(full_conversations, add_generation_prompt=False)
-        prompt_batch = self._apply_template(prompt_conversations, add_generation_prompt=True)
+        full_batch = self.processor(
+            text=full_texts,
+            audio=waveforms,
+            padding=True,
+            return_tensors="pt",
+        )
+        prompt_batch = self.processor(
+            text=prompt_texts,
+            audio=waveforms,
+            padding=True,
+            return_tensors="pt",
+        )
 
         input_ids = full_batch["input_ids"]
         attention_mask = full_batch["attention_mask"]
@@ -261,42 +276,51 @@ class CatalanWERCallback(TrainerCallback):
         self.max_new_tokens = max_new_tokens
 
     def on_evaluate(self, args, state, control, model=None, metrics=None, **kwargs):
-        # Amb ZeRO-2 tots els pesos estan disponibles a cada GPU; amb ZeRO-3 s'hauria d'usar GatheredParameters.
+        # Amb ZeRO-2 tots els pesos són a cada GPU; desencapsulem `.module` per no disparar hooks DDP/DeepSpeed només a rank 0.
         if not state.is_world_process_zero or model is None or not self.eval_samples:
             return
 
-        was_training = model.training
-        model.eval()
+        gen_model = model.module if hasattr(model, "module") else model
+        was_training = gen_model.training
+        gen_model.eval()
         preds: list[str] = []
         refs: list[str] = []
 
-        device = next(model.parameters()).device
+        device = next(gen_model.parameters()).device
         for sample in self.eval_samples:
             waveform, _ = sf.read(sample["audio_path"], dtype="float32", always_2d=False)
             if waveform.ndim > 1:
                 waveform = np.mean(waveform, axis=-1)
+            waveform = np.asarray(waveform, dtype=np.float32)
 
             messages = [
                 {
                     "role": "user",
                     "content": [
-                        {"type": "audio", "audio": waveform},
+                        {"type": "audio"},
                         {"type": "text", "text": sample["prompt"]},
                     ],
                 }
             ]
-            tpl_kwargs: dict[str, Any] = {
-                "tokenize": True,
-                "return_dict": True,
-                "return_tensors": "pt",
-                "add_generation_prompt": True,
-            }
             try:
-                inputs = self.processor.apply_chat_template(
-                    messages, enable_thinking=self.enable_thinking, **tpl_kwargs
+                prompt_text = self.processor.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                    enable_thinking=self.enable_thinking,
                 )
             except TypeError:
-                inputs = self.processor.apply_chat_template(messages, **tpl_kwargs)
+                prompt_text = self.processor.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                )
+
+            inputs = self.processor(
+                text=prompt_text,
+                audio=waveform,
+                return_tensors="pt",
+            )
 
             inputs = {
                 k: v.to(device=device, dtype=torch.bfloat16)
@@ -307,7 +331,7 @@ class CatalanWERCallback(TrainerCallback):
             prompt_len = inputs["input_ids"].shape[-1]
 
             with torch.inference_mode():
-                generated = model.generate(
+                generated = gen_model.generate(
                     **inputs,
                     max_new_tokens=self.max_new_tokens,
                     do_sample=False,
@@ -337,7 +361,7 @@ class CatalanWERCallback(TrainerCallback):
             metrics["eval_sample_cer"] = round(sample_cer, 4)
 
         if was_training:
-            model.train()
+            gen_model.train()
 
 
 def collect_audio_special_ids(config: Any) -> set[int]:
@@ -539,38 +563,51 @@ def main() -> None:
         enable_thinking=args.enable_thinking,
     )
 
-    training_args = TrainingArguments(
-        output_dir=str(args.output_dir),
-        num_train_epochs=args.epochs,
-        per_device_train_batch_size=args.per_device_train_batch_size,
-        per_device_eval_batch_size=args.per_device_eval_batch_size,
-        gradient_accumulation_steps=args.gradient_accumulation_steps,
-        learning_rate=lr,
-        lr_scheduler_type="cosine",
-        warmup_ratio=args.warmup_ratio,
-        weight_decay=args.weight_decay,
-        max_grad_norm=args.max_grad_norm,
-        bf16=True,
-        tf32=True,
-        gradient_checkpointing=True,
-        gradient_checkpointing_kwargs={"use_reentrant": False},
-        remove_unused_columns=False,  # Imprescindible perquè audio_path/prompt/text arribin al collator!
-        dataloader_num_workers=args.dataloader_num_workers,
-        dataloader_pin_memory=True,
-        logging_steps=args.logging_steps,
-        eval_strategy="steps" if eval_ds is not None else "no",
-        eval_steps=args.eval_steps if eval_ds is not None else None,
-        save_strategy="steps",
-        save_steps=args.save_steps,
-        save_total_limit=3,
-        load_best_model_at_end=eval_ds is not None,
-        metric_for_best_model="eval_loss" if eval_ds is not None else None,
-        greater_is_better=False if eval_ds is not None else None,
-        ddp_find_unused_parameters=False,
-        deepspeed=args.deepspeed,
-        report_to=args.report_to,
-        seed=args.seed,
-    )
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+
+    ta_params = inspect.signature(TrainingArguments.__init__).parameters
+    ta_kwargs: dict[str, Any] = {
+        "output_dir": str(args.output_dir),
+        "num_train_epochs": args.epochs,
+        "per_device_train_batch_size": args.per_device_train_batch_size,
+        "per_device_eval_batch_size": args.per_device_eval_batch_size,
+        "gradient_accumulation_steps": args.gradient_accumulation_steps,
+        "learning_rate": lr,
+        "lr_scheduler_type": "cosine",
+        "weight_decay": args.weight_decay,
+        "max_grad_norm": args.max_grad_norm,
+        "bf16": True,
+        "tf32": True,
+        "gradient_checkpointing": True,
+        "gradient_checkpointing_kwargs": {"use_reentrant": False},
+        "remove_unused_columns": False,  # Imprescindible perquè audio_path/prompt/text arribin al collator!
+        "dataloader_num_workers": args.dataloader_num_workers,
+        "dataloader_pin_memory": True,
+        "logging_steps": args.logging_steps,
+        "eval_strategy": "steps" if eval_ds is not None else "no",
+        "eval_steps": args.eval_steps if eval_ds is not None else None,
+        "save_strategy": "steps",
+        "save_steps": args.save_steps,
+        "save_total_limit": 3,
+        "load_best_model_at_end": eval_ds is not None,
+        "metric_for_best_model": "eval_loss" if eval_ds is not None else None,
+        "greater_is_better": False if eval_ds is not None else None,
+        "ddp_find_unused_parameters": (args.mode == "full" and args.deepspeed is None),
+        "deepspeed": args.deepspeed,
+        "report_to": args.report_to,
+        "seed": args.seed,
+    }
+    # Transformers v5 va eliminar `warmup_ratio` i ara accepta un float (< 1.0) directament a `warmup_steps`
+    if "warmup_ratio" in ta_params:
+        ta_kwargs["warmup_ratio"] = args.warmup_ratio
+    else:
+        ta_kwargs["warmup_steps"] = args.warmup_ratio
+
+    # Filtra qualsevol clau eliminada en versions futures de Transformers
+    ta_kwargs = {k: v for k, v in ta_kwargs.items() if k in ta_params}
+    training_args = TrainingArguments(**ta_kwargs)
 
     callbacks: list[TrainerCallback] = []
     if eval_ds is not None and args.wer_eval_samples > 0:
@@ -586,14 +623,18 @@ def main() -> None:
             )
         )
 
-    trainer = Trainer(
-        model=model,
-        args=training_args,
-        train_dataset=train_ds,
-        eval_dataset=eval_ds,
-        data_collator=collator,
-        callbacks=callbacks,
-    )
+    trainer_kwargs: dict[str, Any] = {
+        "model": model,
+        "args": training_args,
+        "train_dataset": train_ds,
+        "eval_dataset": eval_ds,
+        "data_collator": collator,
+        "callbacks": callbacks,
+    }
+    if "processing_class" in inspect.signature(Trainer.__init__).parameters:
+        trainer_kwargs["processing_class"] = processor
+
+    trainer = Trainer(**trainer_kwargs)
 
     logger.info("Iniciant l'entrenament...")
     trainer.train(resume_from_checkpoint=args.resume_from_checkpoint)
