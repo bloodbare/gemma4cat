@@ -36,8 +36,12 @@ export HF_TOKEN="hf_..."
 
 L'script `prepare_data.py` descarrega, neteja, filtra (`0.5s <= durada <= 29.5s`) i re-mostreja tot l'àudio a **FLAC 16 kHz mono** (evitant colls d'ampolla de CPU descodificant MP3 durant l'entrenament amb 8 H100):
 
-- **Projecte AINA (`projecte-aina/3catparla_asr`)**: ~710 hores de ràdio i televisió de 3Cat amb majúscules i puntuació genuïnes.
-- **Projecte AINA (`projecte-aina/parlament_parla_v3`)**: intervencions del Parlament (`clean_train_short`, `< 30s`). Com que les transcripcions de `parlament_parla_v3` estan en minúscules sense puntuació, l'script els assigna automàticament **prompts explícits de text normalitzat**, de manera que el model **mai perd les majúscules ni la puntuació** quan li parles normalment a Foresight.
+- **Projecte AINA (Parquet públics amb majúscules, puntuació i accents dialectals)**:
+  - `projecte-aina/LaFrescat` (central, nord-occidental, valencià i balear)
+  - `projecte-aina/festcat_trimmed_denoised` (~23 hores netejades)
+  - `projecte-aina/openslr-slr69-ca-trimmed-denoised` (OpenSLR69 català netejat)
+- **Projecte AINA (`projecte-aina/parlament_parla_v3` i opcionalment `--include-corts-valencianes`)**: ~1.060 hores d'intervencions parlamentàries (`clean_train_short`, `< 30s`), descarregades en streaming directe des dels `.tar.gz` + `.csv`/`.tsv` (compatible amb `datasets` v3 i v4+ sense errors d'scripts `.py`). Com que les transcripcions parlamentàries estan en minúscules sense puntuació, l'script els assigna automàticament **prompts explícits de text normalitzat**, de manera que el model **mai perd les majúscules ni la puntuació** quan li parles normalment a Foresight.
+  *(Nota: el repo `projecte-aina/3catparla_asr` és privat/restringit al Hub del BSC i retorna 404 sense permís intern; si en tens còpia local pots passar `--local-3catparla-dir` o `--try-3catparla`.)*
 - **Mozilla Common Voice Català (`ca`)**: suporta tant la carpeta local descarregada de [Mozilla Data Collective](https://datacollective.mozillafoundation.org/) (`--cv-local-dir`, aprofitant també l'excedent validat de `validated.tsv` sense filtrar res de `dev`/`test`) com mirrors de Hugging Face (`--cv-hf-dataset fsicoli/common_voice_22_0`).
 
 ```bash
