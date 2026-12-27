@@ -1,0 +1,20 @@
+# Core Hugging Face & PyTorch (Gemma 4 Unified requires transformers >= 5.10.1)
+torch>=2.5.0
+transformers>=5.10.1
+accelerate>=1.4.0
+deepspeed>=0.16.0
+peft>=0.15.0
+datasets[audio]>=3.3.0
+
+# Audio processing & ASR metrics
+soundfile>=0.12.1
+librosa>=0.10.2
+soxr>=0.5.0
+jiwer>=3.1.0
+
+# Speedups & logging (recommended on 8x H100)
+# Install flash-attn separately with: pip install flash-attn --no-build-isolation
+wandb>=0.19.0
+tqdm>=4.66.0
+numpy>=1.26.0
+pandas>=2.2.0
