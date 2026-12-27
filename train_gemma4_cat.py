@@ -24,6 +24,11 @@ import inspect
 import json
 import logging
 import os
+
+# Desactivem els Hub Kernels precompilats de `kernels-community` abans d'importar `transformers`
+# per evitar errors d'ABI (`undefined symbol: torch_call_dispatcher`) en contenidors PyTorch/NGC.
+os.environ.setdefault("USE_HUB_KERNELS", "0")
+
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -50,6 +55,18 @@ logging.basicConfig(
 logger = logging.getLogger("train_gemma4_cat")
 
 
+def disable_hub_kernels(model: torch.nn.Module) -> None:
+    """Desactiva `use_kernels` recursivament a tots els submòduls PreTrainedModel."""
+    for submodule in model.modules():
+        if hasattr(submodule, "set_use_kernels"):
+            try:
+                submodule.set_use_kernels(False)
+            except Exception:
+                pass
+        if hasattr(submodule, "_use_kernels"):
+            submodule._use_kernels = False
+
+
 def load_gemma4_multimodal_model(
     model_id: str,
     attn_implementation: str,
@@ -73,14 +90,19 @@ def load_gemma4_multimodal_model(
     load_kwargs: dict[str, Any] = {
         "dtype": torch.bfloat16,
         "attn_implementation": attn_implementation,
+        "use_kernels": False,
         "token": hf_token,
     }
     try:
         model = auto_cls.from_pretrained(model_id, **load_kwargs)
     except TypeError:
-        load_kwargs.pop("dtype", None)
-        load_kwargs["torch_dtype"] = torch.bfloat16
-        model = auto_cls.from_pretrained(model_id, **load_kwargs)
+        load_kwargs.pop("use_kernels", None)
+        try:
+            model = auto_cls.from_pretrained(model_id, **load_kwargs)
+        except TypeError:
+            load_kwargs.pop("dtype", None)
+            load_kwargs["torch_dtype"] = torch.bfloat16
+            model = auto_cls.from_pretrained(model_id, **load_kwargs)
     except Exception as exc:
         if attn_implementation == "flash_attention_2":
             logger.warning(
@@ -92,6 +114,7 @@ def load_gemma4_multimodal_model(
         else:
             raise
 
+    disable_hub_kernels(model)
     return model
 
 
@@ -157,6 +180,7 @@ class Gemma4AudioDataCollator:
     processor: Any
     audio_special_token_ids: set[int]
     enable_thinking: bool = False
+    compute_dtype: torch.dtype = torch.bfloat16
 
     def _render_chat_text(
         self,
@@ -254,7 +278,13 @@ class Gemma4AudioDataCollator:
             labels[input_ids == special_id] = -100
 
         full_batch["labels"] = labels
-        return dict(full_batch)
+        out_batch: dict[str, torch.Tensor] = {}
+        for k, v in full_batch.items():
+            if isinstance(v, torch.Tensor) and torch.is_floating_point(v):
+                out_batch[k] = v.to(dtype=self.compute_dtype)
+            else:
+                out_batch[k] = v
+        return out_batch
 
 
 class CatalanWERCallback(TrainerCallback):

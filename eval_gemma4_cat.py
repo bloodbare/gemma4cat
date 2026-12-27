@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+
+os.environ.setdefault("USE_HUB_KERNELS", "0")
 import unicodedata
 from collections import defaultdict
 from pathlib import Path
@@ -47,6 +50,7 @@ def load_model_and_processor(model_path: str):
         model = auto_cls.from_pretrained(
             model_path,
             dtype=torch.bfloat16,
+            use_kernels=False,
             device_map="auto",
         )
     except TypeError:
@@ -55,6 +59,14 @@ def load_model_and_processor(model_path: str):
             torch_dtype=torch.bfloat16,
             device_map="auto",
         )
+    for submodule in model.modules():
+        if hasattr(submodule, "set_use_kernels"):
+            try:
+                submodule.set_use_kernels(False)
+            except Exception:
+                pass
+        if hasattr(submodule, "_use_kernels"):
+            submodule._use_kernels = False
     model.eval()
     return model, processor
 
