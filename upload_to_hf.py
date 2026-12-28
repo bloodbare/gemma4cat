@@ -271,6 +271,16 @@ def main() -> None:
         readme_path.write_text(build_model_card(args.repo_id, args.base_model), encoding="utf-8")
 
     api = HfApi(token=args.hf_token)
+    try:
+        user_info = api.whoami()
+        logger.info("Autenticat a Hugging Face com a: %s", user_info.get("name"))
+    except Exception as exc:
+        raise RuntimeError(
+            "El token actual (HF_TOKEN o ~/.cache/huggingface/token) és invàlid o ha estat revocat (401). "
+            "Crea un token nou amb permisos 'Write' a https://huggingface.co/settings/tokens i fes: "
+            "export HF_TOKEN='hf_...'"
+        ) from exc
+
     logger.info("Creant/verificant repositori %s (private=%s)...", args.repo_id, args.private)
     api.create_repo(repo_id=args.repo_id, repo_type="model", private=args.private, exist_ok=True)
 
