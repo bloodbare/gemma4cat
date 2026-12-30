@@ -26,6 +26,8 @@ from huggingface_hub import HfApi, hf_hub_download
 from peft import PeftModel
 from transformers import AutoProcessor
 
+from scripts.check_secrets import scan_directory
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s",
@@ -56,6 +58,7 @@ tags:
 - audio
 - automatic-speech-recognition
 - speech-to-text
+- speaker-diarization
 - catalan
 - aina
 - common-voice
@@ -63,7 +66,7 @@ tags:
 
 # {repo_id}
 
-Versió de **`{base_model}`** especialitzada per **entendre veu i fer Speech-to-Text (ASR) en català**, entrenada amb DoRA (`r=64`) sobre el tronc del model de llenguatge i adaptació completa de la projecció d'àudio *encoder-free* (`embed_audio`).
+Versió de **`{base_model}`** especialitzada en **Speech-to-Text (ASR) i Speaker Diarization en català**, entrenada amb DoRA (`r=64`) sobre el tronc del model de llenguatge i adaptació completa de la projecció d'àudio *encoder-free* (`embed_audio`).
 
 ## Dades d'entrenament
 - **Mozilla Common Voice Català (`ca`)**
@@ -265,6 +268,13 @@ def main() -> None:
 
     scrub_secrets_in_dir(target_dir)
     ensure_critical_files(target_dir, args.base_model, args.hf_token)
+
+    leaked = scan_directory(target_dir)
+    if leaked:
+        raise RuntimeError(
+            "Bloquejada la pujada a Hugging Face per secrets detectats a la carpeta:\n  - "
+            + "\n  - ".join(leaked)
+        )
 
     readme_path = target_dir / "README.md"
     if not readme_path.exists():

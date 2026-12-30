@@ -27,6 +27,8 @@ from pathlib import Path
 from huggingface_hub import HfApi, hf_hub_download
 from safetensors import safe_open
 
+from scripts.check_secrets import scan_directory
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s",
@@ -59,13 +61,14 @@ tags:
 - audio
 - speech-to-text
 - automatic-speech-recognition
+- speaker-diarization
 - catalan
 - {bits}-bit
 ---
 
 # {upload_repo}
 
-**{bits}-bit quantized Apple MLX** version (group size `{group_size}`) of **`{source_model}`** — a fine-tuned **Gemma 4 12B** (`gemma4_unified`) specialized for **Catalan Speech-to-Text (ASR) and spoken audio understanding**.
+**{bits}-bit quantized Apple MLX** version (group size `{group_size}`) of **`{source_model}`** — a fine-tuned **Gemma 4 12B** (`gemma4_unified`) specialized for **Catalan Speech-to-Text (ASR) and Speaker Diarization**.
 
 Converted with `mlx-vlm` so that the encoder-free **`embed_audio`** and vision projection weights remain intact alongside the quantized language backbone (~6.8 GB at 4-bit, runs locally on 16 GB+ Apple Silicon Macs).
 
@@ -331,6 +334,13 @@ def main() -> None:
             build_mlx_model_card(args.upload_repo, source_label, args.bits, args.group_size),
             encoding="utf-8",
         )
+
+        leaked = scan_directory(mlx_dir)
+        if leaked:
+            raise RuntimeError(
+                "Blocked Hugging Face upload due to detected secrets in MLX directory:\n  - "
+                + "\n  - ".join(leaked)
+            )
 
         api.create_repo(
             repo_id=args.upload_repo,

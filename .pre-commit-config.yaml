@@ -1,0 +1,12 @@
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.24.0
+    hooks:
+      - id: gitleaks
+  - repo: local
+    hooks:
+      - id: check-secrets
+        name: Block Hugging Face / API tokens and private keys
+        entry: python3 scripts/check_secrets.py --staged
+        language: system
+        pass_filenames: false

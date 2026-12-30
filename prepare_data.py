@@ -325,6 +325,26 @@ def process_local_tsv_corpus(
     return results
 
 
+def extract_speaker_tag(source_name: str, example: dict[str, Any], audio_path_field: str | None) -> str | None:
+    """Extreu un identificador de parlant quan el corpus el proporciona ( columna o prefix de fitxer )."""
+    for col in ("speaker_id", "client_id", "speaker"):
+        val = example.get(col)
+        if val is not None and str(val).strip():
+            return f"{source_name}:{str(val).strip()}"
+
+    path_cand = str(example.get("path") or audio_path_field or "")
+    base = os.path.basename(path_cand)
+    # OpenSLR69: caf_09901_01619988267.wav -> parlant caf_09901
+    m_slr = re.match(r"^(ca[fm]_\d+)", base)
+    if m_slr:
+        return f"{source_name}:{m_slr.group(1)}"
+    # FestCat: upc_ca_eli_204478.wav -> parlant upc_ca_eli
+    m_fest = re.match(r"^(upc_ca_[a-zA-Z0-9]+)_", base)
+    if m_fest:
+        return f"{source_name}:{m_fest.group(1)}"
+    return None
+
+
 def export_hf_split_to_records(
     ds: Dataset,
     source_name: str,
@@ -412,6 +432,7 @@ def export_hf_split_to_records(
             continue
 
         prompt, is_norm = choose_prompt(text, rng, force_normalized=force_normalized)
+        spk_id = extract_speaker_tag(source_name, example, audio_path_field)
         records.append(
             {
                 "audio_path": str(dest_path.resolve()),
@@ -420,6 +441,7 @@ def export_hf_split_to_records(
                 "duration": duration,
                 "source": source_name,
                 "is_normalized": is_norm,
+                "speaker_id": spk_id,
             }
         )
 
@@ -903,45 +925,6 @@ def load_aina_tar_corpus(
     return out
 
 
-def load_extra_understanding_jsonl(jsonl_path: Path, clips_root: Path) -> list[dict[str, Any]]:
-    records: list[dict[str, Any]] = []
-    with jsonl_path.open("r", encoding="utf-8") as f:
-        for idx, line in enumerate(f):
-            line = line.strip()
-            if not line:
-                continue
-            item = json.loads(line)
-            src_audio = Path(item["audio_path"])
-            prompt = clean_catalan_text(item["prompt"])
-            response = clean_catalan_text(item.get("response") or item.get("text") or "")
-            if not src_audio.is_file() or not prompt or not response:
-                continue
-
-            dest_path = make_clip_dest(
-                clips_root, "spoken_qa_ca", "train", f"{src_audio}:{idx}:{response}"
-            )
-            decoded = decode_raw_audio_bytes_or_path(file_path=str(src_audio))
-            if decoded is None:
-                continue
-            waveform, sr = decoded
-            duration = save_resampled_flac(waveform, sr, dest_path)
-            if duration is None:
-                continue
-
-            records.append(
-                {
-                    "audio_path": str(dest_path.resolve()),
-                    "prompt": prompt,
-                    "text": response,
-                    "duration": duration,
-                    "source": "spoken_understanding_ca",
-                    "is_normalized": False,
-                }
-            )
-    logger.info("Carregades %d mostres extra de comprensió d'àudio.", len(records))
-    return records
-
-
 def write_jsonl(records: list[dict[str, Any]], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as f:
@@ -1043,12 +1026,6 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         default=None,
         help="Ruta local opcional a 3CatParla si el tens descarregat en format TSV + clips.",
-    )
-    parser.add_argument(
-        "--extra-understanding-jsonl",
-        type=Path,
-        default=None,
-        help="JSONL opcional amb instruccions/preguntes sobre àudio en català per reforçar comprensió oral.",
     )
     parser.add_argument(
         "--max-train-per-source",
@@ -1201,11 +1178,6 @@ def main() -> None:
             merge_into(merged, corts_data)
         except Exception as exc:
             logger.warning("Error carregant projecte-aina/corts_valencianes_asr_a: %s", exc)
-
-    # 6. Opcional: Dades extra de comprensió oral / Q&A d'àudio en català
-    if args.extra_understanding_jsonl is not None:
-        extra_records = load_extra_understanding_jsonl(args.extra_understanding_jsonl, clips_root)
-        merged["train"].extend(extra_records)
 
     if not merged["train"]:
         raise RuntimeError(

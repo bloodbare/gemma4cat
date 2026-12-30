@@ -1,4 +1,35 @@
-data
-checkpoints
-logs
-recording.wav
+# Datasets, checkpoints, and outputs
+data/
+checkpoints/
+logs/
+benchmark_results/
+gemma-4-*-mlx-*/
+gemma4-*-litert/
+
+# Audio test files
+*.wav
+*.flac
+*.mp3
+*.ogg
+
+# Secrets & credentials (NEVER commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*credentials*.json
+*secret*.json
+hf_token*
+
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+.venv*/
+mlx-env/
+*.egg-info/
+
+# OS / IDE
+.DS_Store
+Thumbs.db

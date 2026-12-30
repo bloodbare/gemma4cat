@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# .githooks/pre-commit
+# Bloqueja qualsevol commit que contingui tokens (hf_..., sk-..., ghp_..., claus privades o .env).
+
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+
+python3 "${REPO_ROOT}/scripts/check_secrets.py" --staged
+
+# Si l'usuari també té `gitleaks` instal·lat al sistema, passem una segona validació extra
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks protect --staged --redact --no-banner
+fi

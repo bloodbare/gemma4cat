@@ -1,101 +1,110 @@
-# Gemma 4 12B Català (Speech-to-Text + Comprensió d'Àudio per a Foresight)
+# Gemma 4 12B Català — Speech-to-Text (ASR) & Speaker Diarization
 
-Pipeline complet per preparar dades de veu en català (**Projecte AINA** + **Mozilla Common Voice**) i fer fine-tuning multimodal d'àudio de **`google/gemma-4-12B-it`** en un node amb **8x NVIDIA H100 (80 GB)**.
+Pipeline complet per entrenar, avaluar i exportar a Apple MLX una versió de **`google/gemma-4-12B-it`** especialitzada en **Speech-to-Text (ASR)** i **detecció de parlants (Speaker Diarization)** en català, optimitzat per a **8x NVIDIA H100 (80 GB)** i desplegament local privat (Foresight / Apple Silicon).
 
-## Per què el Gemma 4 12B base falla en àudio català i com ho corregim?
+---
 
-A diferència dels models petits (`gemma-4-E2B` / `E4B`, que porten un encoder acústic Conformer dedicat), el **Gemma 4 12B (`Gemma4UnifiedForConditionalGeneration`) és *encoder-free***:
-1. Talla l'ona d'àudio (16 kHz mono) en finestres de 40 ms (`640` mostres = **25 tokens/segon**, màxim **30 segons** per clip).
-2. Les projecta directament a l'espai del LLM mitjançant `embed_audio` (`RMSNorm -> Linear`).
-3. Tota la descodificació fonètica i semàntica passa **dins les mateixes capes Transformer del LLM**.
+## Arquitectura i recepta d'entrenament
 
-Per tant:
-- Fer un LoRA superficial només a `q_proj, v_proj` deixant `embed_audio` congelat es queda curt en català.
-- Fer un Full Fine-Tuning agressiu només amb transcripció pura pot provocar *oblit catastròfic* de la capacitat conversacional i de seguiment d'instruccions a **Foresight**.
-- **La recepta òptima (configurada per defecte a `launch_8xh100.sh`)**: **DoRA d'alt rang (`r=64, alpha=128`)** sobre totes les capes lineals de llenguatge + **descongelació completa de `embed_audio`** (`modules_to_save=["embed_audio"]`), fusionant el resultat al final en un checkpoint standalone (`merged_foresight_model`). També s'inclou el mode `--mode full` (amb la branca de visió congelada) per si vols entrenar tots els pesos aprofitant els 640 GB de VRAM de les 8 H100.
+El **Gemma 4 12B (`Gemma4UnifiedForConditionalGeneration`)** és *encoder-free*: projecta finestres de 40 ms d'ona crua a 16 kHz (`25 tokens/s`, màxim `30 s` per clip) directament a l'espai del LLM mitjançant `embed_audio` (`RMSNorm -> Linear`).
+
+- **Mode `lora` (per defecte a `launch_8xh100.sh`)**: DoRA d'alt rang (`r=64, alpha=128`) a totes les capes lineals del LLM + descongelació al 100% de `embed_audio` (`modules_to_save=["embed_audio"]`), fusionant el resultat final a `merged_foresight_model`.
+- **Mode `full`**: Full fine-tuning del tronc LLM + `embed_audio` amb la branca de visió congelada.
 
 ---
 
 ## 1. Instal·lació (al node amb 8x H100)
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-
-pip install -U pip wheel packaging
 pip install -r requirements.txt
 pip install flash-attn --no-build-isolation
-
-# Autentica't a Hugging Face (cal haver acceptat la llicència de google/gemma-4-12B-it)
 export HF_TOKEN="hf_..."
 ```
 
 ---
 
-## 2. Preparació de dades (Projecte AINA + Common Voice Català)
+## 2. Preparació de dades ASR + Diarització
 
-L'script `prepare_data.py` descarrega, neteja, filtra (`0.5s <= durada <= 29.5s`) i re-mostreja tot l'àudio a **FLAC 16 kHz mono** (evitant colls d'ampolla de CPU descodificant MP3 durant l'entrenament amb 8 H100):
-
-- **Projecte AINA (Parquet públics amb majúscules, puntuació i accents dialectals)**:
-  - `projecte-aina/LaFrescat` (central, nord-occidental, valencià i balear)
-  - `projecte-aina/festcat_trimmed_denoised` (~23 hores netejades)
-  - `projecte-aina/openslr-slr69-ca-trimmed-denoised` (OpenSLR69 català netejat)
-- **Projecte AINA (`projecte-aina/parlament_parla_v3` i opcionalment `--include-corts-valencianes`)**: ~1.060 hores d'intervencions parlamentàries (`clean_train_short`, `< 30s`), descarregades en streaming directe des dels `.tar.gz` + `.csv`/`.tsv` (compatible amb `datasets` v3 i v4+ sense errors d'scripts `.py`). Com que les transcripcions parlamentàries estan en minúscules sense puntuació, l'script els assigna automàticament **prompts explícits de text normalitzat**, de manera que el model **mai perd les majúscules ni la puntuació** quan li parles normalment a Foresight.
-  *(Nota: el repo `projecte-aina/3catparla_asr` és privat/restringit al Hub del BSC i retorna 404 sense permís intern; si en tens còpia local pots passar `--local-3catparla-dir` o `--try-3catparla`.)*
-- **Mozilla Common Voice Català (`ca`)**: suporta tant la carpeta local descarregada de [Mozilla Data Collective](https://datacollective.mozillafoundation.org/) (`--cv-local-dir`, aprofitant també l'excedent validat de `validated.tsv` sense filtrar res de `dev`/`test`) com mirrors de Hugging Face (`--cv-hf-dataset fsicoli/common_voice_22_0`).
+### 2.1 Corpus ASR (Projecte AINA + Common Voice Català)
+`prepare_data.py` descarrega, neteja, extreu `speaker_id` i re-mostreja tot l'àudio a **FLAC 16 kHz mono** (`0.5s <= durada <= 29.5s`):
+- **Projecte AINA (Parquet amb majúscules, puntuació i accents)**: `LaFrescat` (central, balear, valencià, nord-occidental), `festcat_trimmed_denoised` i `openslr-slr69-ca-trimmed-denoised`.
+- **Projecte AINA (Parlamentari)**: `parlament_parla_v3` (~1.060 h, `clean_train_short`) i opcionalment `--include-corts-valencianes` (~270 h). S'etiqueten amb prompts explícits de text normalitzat per no perdre mai majúscules ni puntuació en l'ús estàndard.
+- **Mozilla Common Voice (`ca`)**: suporta tant directori local (`--cv-local-dir`) com shards Parquet de Hugging Face.
 
 ```bash
-# Opció A: Amb Common Voice descarregat localment + Projecte AINA (3CatParla + ParlamentParla)
 python prepare_data.py \
-  --cv-local-dir /ruta/a/cv-corpus-22.0/ca \
+  --clean-output \
+  --max-train-per-source 100000 \
   --output-dir ./data/gemma4_ca_audio \
   --num-workers 32
-
-# Opció B: Tot directament des de Hugging Face
-python prepare_data.py \
-  --cv-hf-dataset fsicoli/common_voice_22_0 \
-  --output-dir ./data/gemma4_ca_audio \
-  --num-workers 32
-
-# Opció C: Prova ràpida (smoke test) amb 2.000 mostres per font abans del run complet
-python prepare_data.py \
-  --max-train-per-source 2000 \
-  --output-dir ./data/gemma4_ca_smoke
 ```
 
-> **Consell per a Foresight (comprensió oral directa):** Si tens o generes un JSONL amb instruccions/preguntes sobre àudio (`{"audio_path": "...", "prompt": "Resumeix en català el que diu l'usuari", "response": "..."}`), passa'l amb `--extra-understanding-jsonl ./instruccions_veu.jsonl` per reforçar encara més la resposta directa a ordres de veu.
+### 2.2 Diàlegs multi-parlant per a Speaker Diarization natiu (`< 30s`)
+`generate_diarization_data.py` sintetitza converses d'1, 2 i 3 parlants en català (`<= 28.8s`) amb pauses naturals, variació de distància al micròfon i torns d'anada i tornada (`Parlant 1 -> Parlant 2 -> Parlant 1`) perquè el model aprengui re-identificació vocal real:
+
+```bash
+python generate_diarization_data.py \
+  --train-jsonl ./data/gemma4_ca_audio/train.jsonl \
+  --output-dir ./data/gemma4_ca_audio \
+  --num-dialogues 25000
+
+cat ./data/gemma4_ca_audio/train.jsonl ./data/gemma4_ca_audio/diarization_train.jsonl \
+  | shuf > ./data/gemma4_ca_audio/train_asr_diar.jsonl
+mv ./data/gemma4_ca_audio/train_asr_diar.jsonl ./data/gemma4_ca_audio/train.jsonl
+```
 
 ---
 
-## 3. Entrenament a 8x H100 (DeepSpeed ZeRO-2)
+## 3. Entrenament a 8x H100 i Avaluació WER/CER
 
 ```bash
-chmod +x launch_8xh100.sh
+OUTPUT_DIR=./checkpoints/gemma-4-12B-it-ca-v3 MODE=lora bash launch_8xh100.sh
 
-# Recomanat: DoRA (r=64) + embed_audio entrenat al 100% + fusió automàtica final
-MODE=lora bash launch_8xh100.sh
-
-# Alternativa: Full Fine-Tuning del LLM + embed_audio (amb visió congelada)
-MODE=full bash launch_8xh100.sh
-```
-
-En acabar en mode `lora`, trobaràs el model complet fusionat i llest per substituir el checkpoint actual de Foresight a:
-`./checkpoints/gemma-4-12B-it-ca-lora/merged_foresight_model`
-
----
-
-## 4. Avaluació WER/CER i prova interactiva
-
-```bash
-# Comparar WER/CER sobre el conjunt de test (desglossat per Common Voice, 3CatParla i ParlamentParla)
 python eval_gemma4_cat.py \
-  --model-path ./checkpoints/gemma-4-12B-it-ca-lora/merged_foresight_model \
+  --model-path ./checkpoints/gemma-4-12B-it-ca-v3/merged_foresight_model \
   --test-jsonl ./data/gemma4_ca_audio/test.jsonl \
-  --max-samples 500
+  --max-samples 600
+```
 
-# Provar comprensió oral directa (com a Foresight) amb un fitxer de veu propi
-python eval_gemma4_cat.py \
-  --model-path ./checkpoints/gemma-4-12B-it-ca-lora/merged_foresight_model \
-  --audio-file ./exemple_veu.wav \
-  --prompt "Escolta el que diu l'usuari i respon-li directament en català de forma clara i útil."
+---
+
+## 4. Publicació a Hugging Face i conversió a Apple MLX (4-bit)
+
+```bash
+# 1. Pujar el model bfloat16 fusionat
+python upload_to_hf.py \
+  --repo-id bloodbare/gemma-4-12B-it-ca \
+  --model-dir ./checkpoints/gemma-4-12B-it-ca-v3/merged_foresight_model
+
+# 2. Convertir i quantitzar a 4 bits per a Apple MLX (preservant embed_audio)
+python convert_to_mlx.py \
+  --model ./checkpoints/gemma-4-12B-it-ca-v3/merged_foresight_model \
+  --bits 4 \
+  --group-size 64 \
+  --upload-repo bloodbare/gemma-4-12B-it-ca-mlx-4bit
+```
+
+---
+
+## 5. Ús en local al Mac (ASR i Diarització de reunions llargues)
+
+```bash
+# Transcripció d'un clip (< 30s)
+python -m mlx_vlm.generate \
+  --model bloodbare/gemma-4-12B-it-ca-mlx-4bit \
+  --audio tall.wav \
+  --prompt "Transcriu aquest àudio en català." \
+  --max-tokens 256 --temp 0.0
+
+# Transcripció diaritzada d'un clip multi-parlant (< 30s, model v3)
+python -m mlx_vlm.generate \
+  --model bloodbare/gemma-4-12B-it-ca-mlx-4bit \
+  --audio conversa_curta.wav \
+  --prompt "Transcriu aquest àudio en català identificant cada parlant (Parlant 1, Parlant 2, etc.)." \
+  --max-tokens 384 --temp 0.0
+
+# Reunions llargues (5 - 60+ minuts) amb seguiment consistent de parlants i timestamps
+python diaritza_mlx.py \
+  --audio reunio.wav \
+  --output-txt transcripcio_diaritzada.txt
 ```
