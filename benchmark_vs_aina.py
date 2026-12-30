@@ -188,33 +188,35 @@ def run_aina_conformer(
     preds: list[dict[str, Any]] = []
     t0 = time.perf_counter()
 
-    for start in tqdm(range(0, len(samples), batch_size), desc="AINA Conformer-Transducer"):
-        chunk = samples[start : start + batch_size]
-        chunk_paths = [c["audio_path"] for c in chunk]
-        t_batch = time.perf_counter()
-        raw_out = asr_model.transcribe(chunk_paths, batch_size=len(chunk_paths), verbose=False)
-        if torch.cuda.is_available():
-            torch.cuda.synchronize()
-        dt = time.perf_counter() - t_batch
+    with tqdm(total=len(samples), unit="clip", desc="AINA Conformer-Transducer") as pbar:
+        for start in range(0, len(samples), batch_size):
+            chunk = samples[start : start + batch_size]
+            chunk_paths = [c["audio_path"] for c in chunk]
+            t_batch = time.perf_counter()
+            raw_out = asr_model.transcribe(chunk_paths, batch_size=len(chunk_paths), verbose=False)
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            dt = time.perf_counter() - t_batch
 
-        # En RNN-T de NeMo 1.x `transcribe` pot retornar una tupla `(best_hyps, all_hyps)`
-        if isinstance(raw_out, tuple):
-            raw_out = raw_out[0]
+            # En RNN-T de NeMo 1.x `transcribe` pot retornar una tupla `(best_hyps, all_hyps)`
+            if isinstance(raw_out, tuple):
+                raw_out = raw_out[0]
 
-        per_item_sec = dt / max(1, len(chunk))
-        for sample, hyp_obj in zip(chunk, raw_out):
-            preds.append(
-                {
-                    "_sample_idx": sample["_sample_idx"],
-                    "audio_path": sample["audio_path"],
-                    "source": sample.get("source", "unknown"),
-                    "duration": float(sample.get("duration", 0.0)),
-                    "is_normalized": bool(sample.get("is_normalized", False)),
-                    "reference": sample["text"],
-                    "prediction": extract_nemo_text(hyp_obj),
-                    "latency_sec": round(per_item_sec, 4),
-                }
-            )
+            per_item_sec = dt / max(1, len(chunk))
+            for sample, hyp_obj in zip(chunk, raw_out):
+                preds.append(
+                    {
+                        "_sample_idx": sample["_sample_idx"],
+                        "audio_path": sample["audio_path"],
+                        "source": sample.get("source", "unknown"),
+                        "duration": float(sample.get("duration", 0.0)),
+                        "is_normalized": bool(sample.get("is_normalized", False)),
+                        "reference": sample["text"],
+                        "prediction": extract_nemo_text(hyp_obj),
+                        "latency_sec": round(per_item_sec, 4),
+                    }
+                )
+            pbar.update(len(chunk))
 
     total_wall = time.perf_counter() - t0
     save_predictions(out_file, aina_model_id, preds, total_wall)
@@ -457,13 +459,13 @@ def render_comparison_report(out_dir: Path) -> None:
     lines.append("# Comparativa ASR Català: Gemma 4 12B vs Projecte AINA Conformer-Transducer Large\n")
     lines.append("## 1. Resum Global\n")
     lines.append(
-        "| Model | WER Norm. (%) ↓ | CER Norm. (%) ↓ | WER Ortogràfic* (%) ↓ | Latència mitjana (ms) | Velocitat (RTFx) ↑ |"
+        "| Model | Clips | WER Norm. (%) ↓ | CER Norm. (%) ↓ | WER Ortogràfic* (%) ↓ | Latència mitjana (ms) | Velocitat (RTFx) ↑ |"
     )
-    lines.append("|---|---:|---:|---:|---:|---:|")
+    lines.append("|---|---:|---:|---:|---:|---:|---:|")
     for m in metrics_list:
         c_wer = f"{m['cased_wer_orthographic']:.2f}%" if m["cased_wer_orthographic"] is not None else "N/A"
         lines.append(
-            f"| `{m['model_name']}` | **{m['global_wer_norm']:.2f}%** | **{m['global_cer_norm']:.2f}%** | "
+            f"| `{m['model_name']}` | {m['num_samples']} | **{m['global_wer_norm']:.2f}%** | **{m['global_cer_norm']:.2f}%** | "
             f"{c_wer} | {m['avg_latency_ms']:.1f} ms | {m['rtfx']:.1f}x |"
         )
     lines.append(
