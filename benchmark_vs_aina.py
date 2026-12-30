@@ -162,6 +162,22 @@ def run_aina_conformer(
         asr_model = asr_model.cuda()
     asr_model.eval()
 
+    # Desactivem el descodificador CUDA Graph NVRTC de NeMo per evitar `CUDA_ERROR_UNSUPPORTED_PTX_VERSION`
+    # quan `cuda-python` del venv és més nou que el driver NVIDIA del host Kubernetes.
+    try:
+        from omegaconf import open_dict  # type: ignore
+
+        decoding_cfg = asr_model.cfg.decoding
+        with open_dict(decoding_cfg):
+            decoding_cfg.strategy = "greedy_batch"
+            if "greedy" in decoding_cfg and decoding_cfg.greedy is not None:
+                decoding_cfg.greedy.use_cuda_graph_decoder = False
+                if "cuda_graphs_mode" in decoding_cfg.greedy:
+                    decoding_cfg.greedy.cuda_graphs_mode = None
+        asr_model.change_decoding_strategy(decoding_cfg)
+    except Exception as exc:
+        print(f"Avís: no s'ha pogut ajustar decoding_cfg de NeMo ({exc})")
+
     audio_paths = [s["audio_path"] for s in samples]
 
     # Warmup amb 1 clip per no comptar la compilació CUDA al temps d'inferència
