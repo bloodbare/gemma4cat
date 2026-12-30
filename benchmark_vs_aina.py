@@ -109,6 +109,33 @@ def extract_nemo_text(item: Any) -> str:
     return str(item).strip()
 
 
+def _apply_pytorch_nemo_compat_shims() -> None:
+    """
+    Compatibilitat de NVIDIA NeMo amb PyTorch 2.10+ (on `torch.jit.script` s'ha eliminat
+    i `torch.load` activa `weights_only=True` per defecte sobre configs OmegaConf de `.nemo`).
+    """
+    os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+    import torch
+
+    def _noop_jit_decorator(obj: Any = None, *args: Any, **kwargs: Any) -> Any:
+        if obj is not None and callable(obj):
+            return obj
+        return lambda fn: fn
+
+    if hasattr(torch, "jit"):
+        for dec_name in ("script", "script_if_tracing", "ignore", "unused", "script_method"):
+            if not hasattr(torch.jit, dec_name):
+                setattr(torch.jit, dec_name, _noop_jit_decorator)
+        if not hasattr(torch.jit, "is_scripting"):
+            setattr(torch.jit, "is_scripting", lambda: False)
+        if not hasattr(torch.jit, "is_tracing"):
+            setattr(torch.jit, "is_tracing", lambda: False)
+        if not hasattr(torch.jit, "ScriptModule"):
+            setattr(torch.jit, "ScriptModule", torch.nn.Module)
+        if not hasattr(torch.jit, "Attribute"):
+            setattr(torch.jit, "Attribute", lambda val, _typ: val)
+
+
 def run_aina_conformer(
     samples: list[dict[str, Any]],
     aina_model_id: str,
@@ -116,8 +143,10 @@ def run_aina_conformer(
     out_file: Path,
 ) -> None:
     try:
-        import nemo.collections.asr as nemo_asr  # type: ignore
         import torch
+
+        _apply_pytorch_nemo_compat_shims()
+        import nemo.collections.asr as nemo_asr  # type: ignore
     except ImportError as exc:
         raise ImportError(
             "No s'ha trobat `nemo_toolkit`. Per evitar conflictes de versió de `transformers` amb Gemma 4, "

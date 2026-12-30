@@ -1,6 +1,6 @@
 # Gemma 4 12B Català — Speech-to-Text (ASR) & Speaker Diarization
 
-Pipeline complet per entrenar, avaluar i exportar a Apple MLX una versió de **`google/gemma-4-12B-it`** especialitzada en **Speech-to-Text (ASR)** i **detecció de parlants (Speaker Diarization)** en català, optimitzat per a **8x NVIDIA H100 (80 GB)** i desplegament local privat (Foresight / Apple Silicon).
+Pipeline complet per entrenar, avaluar i exportar a Apple MLX una versió de **`google/gemma-4-12B-it`** especialitzada en **Speech-to-Text (ASR)** i **detecció de parlants (Speaker Diarization)** en català, optimitzat per a **4x NVIDIA H100 (80 GB)** i desplegament local privat (Foresight / Apple Silicon).
 
 ---
 
@@ -8,12 +8,12 @@ Pipeline complet per entrenar, avaluar i exportar a Apple MLX una versió de **`
 
 El **Gemma 4 12B (`Gemma4UnifiedForConditionalGeneration`)** és *encoder-free*: projecta finestres de 40 ms d'ona crua a 16 kHz (`25 tokens/s`, màxim `30 s` per clip) directament a l'espai del LLM mitjançant `embed_audio` (`RMSNorm -> Linear`).
 
-- **Mode `lora` (per defecte a `launch_8xh100.sh`)**: DoRA d'alt rang (`r=64, alpha=128`) a totes les capes lineals del LLM + descongelació al 100% de `embed_audio` (`modules_to_save=["embed_audio"]`), fusionant el resultat final a `merged_foresight_model`.
-- **Mode `full`**: Full fine-tuning del tronc LLM + `embed_audio` amb la branca de visió congelada.
+- **Mode `lora` (per defecte a `launch_4xh100.sh`)**: DoRA d'alt rang (`r=64, alpha=128`) a totes les capes lineals del LLM + descongelació al 100% de `embed_audio` (`modules_to_save=["embed_audio"]`), fusionant el resultat final a `merged_foresight_model`.
+- **Mode `full`**: Full fine-tuning del tronc LLM + `embed_audio` amb la branca de visió congelada (usa `ds_zero2_full_4xh100.json` amb CPU optimizer offload per cabre folgadament en 4x H100 de 80 GB).
 
 ---
 
-## 1. Instal·lació (al node amb 8x H100)
+## 1. Instal·lació (al node amb 4x H100)
 
 ```bash
 pip install -r requirements.txt
@@ -55,10 +55,10 @@ mv ./data/gemma4_ca_audio/train_asr_diar.jsonl ./data/gemma4_ca_audio/train.json
 
 ---
 
-## 3. Entrenament a 8x H100 i Avaluació WER/CER
+## 3. Entrenament a 4x H100 (80 GB) i Avaluació WER/CER
 
 ```bash
-OUTPUT_DIR=./checkpoints/gemma-4-12B-it-ca-v3 MODE=lora bash launch_8xh100.sh
+OUTPUT_DIR=./checkpoints/gemma-4-12B-it-ca-v3 MODE=lora bash launch_4xh100.sh
 
 python eval_gemma4_cat.py \
   --model-path ./checkpoints/gemma-4-12B-it-ca-v3/merged_foresight_model \

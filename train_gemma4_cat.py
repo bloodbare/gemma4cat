@@ -2,7 +2,7 @@
 """
 train_gemma4_cat.py
 -------------------
-Fine-tuning multimodal d'àudio de `google/gemma-4-12B-it` en català, optimitzat per a 8x H100 (80GB).
+Fine-tuning multimodal d'àudio de `google/gemma-4-12B-it` en català, optimitzat per a 4x H100 (80GB).
 
 Detalls d'arquitectura de Gemma 4 12B (`Gemma4UnifiedForConditionalGeneration`):
 - A diferència d'E2B/E4B (que usen un encoder Conformer separat), el Gemma 4 12B és *encoder-free*:
@@ -13,7 +13,7 @@ Detalls d'arquitectura de Gemma 4 12B (`Gemma4UnifiedForConditionalGeneration`):
   1) En mode `--mode lora` (recomanat per mantenir intactes les capacitats generals a Foresight),
      adaptem totes les projeccions lineals del LLM amb LoRA/DoRA d'alt rang (`r=64`) i descongelen
      explícitament `embed_audio` via `modules_to_save`.
-  2) En mode `--mode full` (viable a 8x H100 amb DeepSpeed ZeRO-2), entrenem tot el LLM + `embed_audio`
+  2) En mode `--mode full` (viable a 4x H100 amb DeepSpeed ZeRO-2 + optimizer offload), entrenem tot el LLM + `embed_audio`
      mantenint congelada la part visual (`--freeze-vision`) per estalviar VRAM i no degradar imatge.
 """
 
@@ -74,7 +74,7 @@ def load_gemma4_multimodal_model(
 ) -> torch.nn.Module:
     """
     Carrega `Gemma4UnifiedForConditionalGeneration` (12B) o `Gemma4ForConditionalGeneration` (E2B/E4B)
-    sense `device_map='auto'` perquè sigui 100% compatible amb DDP / DeepSpeed ZeRO-2 a 8x H100.
+    sense `device_map='auto'` perquè sigui 100% compatible amb DDP / DeepSpeed ZeRO-2 a 4x H100.
     """
     auto_cls = getattr(
         transformers,
@@ -431,7 +431,7 @@ def parse_args() -> argparse.Namespace:
         default="lora",
         help=(
             "'lora' (recomanat: LoRA/DoRA d'alt rang + entrenament complet de `embed_audio`, "
-            "evita oblit catastròfic a Foresight) o 'full' (full fine-tuning a 8x H100)."
+            "evita oblit catastròfic a Foresight) o 'full' (full fine-tuning a 4x H100)."
         ),
     )
     # LoRA / DoRA hyperparameters
@@ -461,11 +461,11 @@ def parse_args() -> argparse.Namespace:
         default=True,
         help="Congela la branca de visió en mode 'full' per estalviar memòria i preservar imatge.",
     )
-    # Optimization & hardware (tuned for 8x H100 80GB)
+    # Optimization & hardware (tuned for 4x H100 80GB -> 4 GPUs * 4 batch * 8 accum = 128 global batch)
     parser.add_argument("--epochs", type=float, default=2.0)
     parser.add_argument("--per-device-train-batch-size", type=int, default=4)
     parser.add_argument("--per-device-eval-batch-size", type=int, default=4)
-    parser.add_argument("--gradient-accumulation-steps", type=int, default=4)
+    parser.add_argument("--gradient-accumulation-steps", type=int, default=8)
     parser.add_argument(
         "--learning-rate",
         type=float,
@@ -485,7 +485,7 @@ def parse_args() -> argparse.Namespace:
         "--deepspeed",
         type=str,
         default=None,
-        help="Ruta al fitxer JSON de DeepSpeed (ex: configs/ds_zero2_8xh100.json).",
+        help="Ruta al fitxer JSON de DeepSpeed (ex: configs/ds_zero2_4xh100.json).",
     )
     parser.add_argument("--dataloader-num-workers", type=int, default=6)
     parser.add_argument("--logging-steps", type=int, default=10)
